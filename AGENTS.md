@@ -26,7 +26,8 @@ Before a merge, review with `deep-review` and this repo's `review-splitwise-impo
 
 ## Auth
 Browser session cookie, not the API key: `docs/splitwise-auth.md`.
-On hermes the cookie file can't be written (`data/` belongs to root, the container runs as uid 1000), so each restart starts again from the cookie in `.env`.
+The renewed cookie is saved in `data/cookies.txt`, which wins over the one in `.env`. To log in again by hand, replace that file (or delete it and update `.env`), then restart.
+On hermes the playbook gives `data/` to the container's user (uid 1000). If that is lost, the log shows `EACCES` and a restart falls back to `.env`.
 
 ## Deploy
 - Runs on `hermes` (Raspberry Pi) as container `splitwise-importer`, built on the host from this repo.
