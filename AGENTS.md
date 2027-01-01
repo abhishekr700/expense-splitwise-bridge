@@ -12,8 +12,8 @@ Splitwise `get_expenses` (latest `SPLITWISE_EXPENSE_FETCH_LIMIT`) → skip delet
   - Splitwise's `date` goes out as it is, always with its time.
 - Tracker answers: 400 is bad input; 503 means it has no exchange rate, so nothing was saved and the next run tries again.
 - **Saved once**: later edits, deletions or currency conversions in Splitwise don't reach the tracker.
-- **In the tracker, reject a wrong import, don't delete it.** Its "already saved?" check ignores deleted entries, so a deleted one comes back on the next run while it is in the latest 1000.
-- **One run at a time.** The tracker has no unique key on `splitwiseExpenseId`, so overlapping runs could save an expense twice.
+- **A deleted Splitwise expense stays deleted**: the tracker's unique key refuses it, and the log shows an insert error on each run. Rejecting it instead avoids the error.
+- **One run at a time.** The tracker's unique key on `splitwiseExpenseId` refuses a second copy, but overlapping runs still log errors.
 - The category id comes from the predictor (`CATEGORY_PREDICTION_SERVER_URL`, repo `expenseCategoryPredictor`). A wrong category with a healthy predictor is a model problem, not an importer one.
 
 ## Tests and dry runs
