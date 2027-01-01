@@ -303,7 +303,10 @@ const importAll = async (total) => {
             tags.push("splitwise-non-group");
         }
 
-        if (expense.payment) {
+        if (expense.deleted_at) {
+            // Splitwise still lists deleted expenses, with the time they were deleted
+            console.log(`Skipping expense '${expense.description}' (ID: ${expense.id}) as it was deleted in Splitwise.`);
+        } else if (expense.payment) {
             console.log(`Skipping expense '${expense.description}' (ID: ${expense.id}) as it is a payment entry.`);
         } else if (getOwedShare(expense) === 0) {
             console.log(`Skipping expense '${expense.description}' (ID: ${expense.id}) due to zero amount.`);

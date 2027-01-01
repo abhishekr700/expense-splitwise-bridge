@@ -118,6 +118,7 @@ describe("Turning Splitwise expenses into tracker entries", () => {
     describe("what is not an expense of the user's", () => {
         for (const [name, overrides] of Object.entries({
             "a payment": { payment: true },
+            "an expense deleted in Splitwise": { deleted_at: "2026-03-11T09:00:00Z" },
             "a zero share": { users: [{ user_id: ME, owed_share: "0.0" }] },
             "an expense the user has no part in": { users: [{ user_id: 1, owed_share: "50.0" }] },
             "a 'Settle all balances' entry": { description: "Settle all balances" }

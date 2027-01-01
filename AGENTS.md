@@ -3,7 +3,7 @@
 A small Node job (`import.js`) that copies the user's share of each Splitwise expense into the expense tracker. It runs on start, then on `CRON_SCHEDULE` (every 2 hours). Once a day (`RECONCILE_SCHEDULE`, 3:00 am India time) the same import reads the latest `RECONCILE_LIMIT` (1000), to pick up what was missed in an outage or backdated.
 
 ## Flow
-Splitwise `get_expenses` (latest `SPLITWISE_EXPENSE_FETCH_LIMIT`) → skip payments, zero shares and "Settle all balances" → skip if the tracker has the `splitwiseExpenseId` → predict the category → `POST /expenseEntry` (saved as pending).
+Splitwise `get_expenses` (latest `SPLITWISE_EXPENSE_FETCH_LIMIT`) → skip deleted expenses, payments, zero shares and "Settle all balances" → skip if the tracker has the `splitwiseExpenseId` → predict the category → `POST /expenseEntry` (saved as pending).
 
 ## Rules that are easy to break
 - **Hold back, don't guess.** No category, or no answer from the tracker, means the expense is not saved and the next run tries again. Never fall back to a default category.
