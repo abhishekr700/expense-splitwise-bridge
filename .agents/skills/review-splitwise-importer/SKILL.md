@@ -44,6 +44,5 @@ It runs unattended every 2 hours and writes to the user's real finance data. Not
 ## Known, not new findings
 
 - Splitwise edits and deletions made after an import, and expenses older than the latest 1000 are not picked up (parked by the user).
-- The cookie file can't be written on hermes.
 - The predictor leans towards Grocery.
 - The time of a backdated expense is when it was typed in. The user wants it sent anyway.
