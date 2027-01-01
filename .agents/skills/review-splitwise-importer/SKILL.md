@@ -15,8 +15,8 @@ It runs unattended every 2 hours and writes to the user's real finance data. Not
 |---|---|---|
 | Wrong money | A foreign number saved as rupees; the whole cost instead of the user's share; a payment imported as spending | `amount` sent at all; conversion in this repo; the skip rules in `run()`; `USERID` matching |
 | Duplicates | Inserting when the "already saved?" check failed; two runs or two hosts at once. The tracker has no unique key on `splitwiseExpenseId` | any path to `POST /expenseEntry` that doesn't follow a successful `exists: false` |
-| Lost expenses | An expense held back until it leaves the latest `SPLITWISE_EXPENSE_FETCH_LIMIT`, or a filter that drops it | permanent failures retried forever; whether anyone would notice |
-| Surprise backfill | A larger limit, or a changed skip or exists check, suddenly inserts old expenses | compare what a dry run would insert before and after |
+| Lost expenses | An expense held back until it leaves the latest `RECONCILE_LIMIT`, or a filter that drops it | permanent failures retried forever; whether anyone would notice |
+| Surprise backfill | A larger limit (`SPLITWISE_EXPENSE_FETCH_LIMIT`, `RECONCILE_LIMIT`), or a changed skip or exists check, suddenly inserts old expenses | compare what a dry run would insert before and after |
 | Silent failure | The Uptime Kuma heartbeat is sent at the end of `run()` even if every expense failed | errors only logged, and a green monitor |
 | Losing the login | A malformed renewed cookie is stored and replaces a good one | `updateSessionCookieFromHeaders`, `saveSessionCookie` |
 | Leaks | Cookie, API key or real expenses in git, tests, logs, MR text, or sent to another service | new `console.*`, fixtures, outgoing URLs |
@@ -43,7 +43,7 @@ It runs unattended every 2 hours and writes to the user's real finance data. Not
 
 ## Known, not new findings
 
-- Splitwise edits and deletions made after an import, and expenses older than the fetch limit are not picked up (parked by the user).
+- Splitwise edits and deletions made after an import, and expenses older than the latest 1000 are not picked up (parked by the user).
 - The cookie file can't be written on hermes.
 - The predictor leans towards Grocery.
 - The time of a backdated expense is when it was typed in. The user wants it sent anyway.

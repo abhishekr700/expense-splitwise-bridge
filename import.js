@@ -21,6 +21,8 @@ export const isReadOnly = () => process.env.READ_ONLY === 'true' ||
     process.argv.includes('--dry-run') || 
     process.argv.includes('--read-only');
 const SPLITWISE_EXPENSE_FETCH_LIMIT = parseInt(process.env.SPLITWISE_EXPENSE_FETCH_LIMIT || '100', 10);
+const RECONCILE_LIMIT = parseInt(process.env.RECONCILE_LIMIT || '1000', 10);
+const SPLITWISE_BATCH_SIZE = 500;
 const DEBUG_MODE = process.env.DEBUG_MODE === 'true';
 
 const fetchClient = (...args) => (globalThis.fetch ? globalThis.fetch(...args) : fetch(...args));
@@ -261,20 +263,27 @@ const importExpense = async (expense, tags) => {
     }
 };
 
-export const getAllExpenses = async () => {
-    const data = await callApi("get_expenses", { limit: SPLITWISE_EXPENSE_FETCH_LIMIT });
-    if (!data || !Array.isArray(data.expenses)) {
-        throw new Error(`Expected 'expenses' array from Splitwise API, received: ${JSON.stringify(data)}`);
+/** The latest `total` expenses, newest first, read in batches. */
+export const getAllExpenses = async (total = SPLITWISE_EXPENSE_FETCH_LIMIT) => {
+    const expenses = [];
+    while (expenses.length < total) {
+        const limit = Math.min(SPLITWISE_BATCH_SIZE, total - expenses.length);
+        const data = await callApi("get_expenses", { limit, offset: expenses.length });
+        if (!data || !Array.isArray(data.expenses)) {
+            throw new Error(`Expected 'expenses' array from Splitwise API, received: ${JSON.stringify(data)}`);
+        }
+        expenses.push(...data.expenses);
+        if (data.expenses.length < limit) break;
     }
-    return data.expenses;
+    return expenses;
 };
 
-const importAll = async () => {
+const importAll = async (total) => {
     console.log(`Expense Server: ${EXPENSE_SERVER}`);
 
     await populateGroupMappings();
 
-    const expenses = await getAllExpenses();
+    const expenses = await getAllExpenses(total);
     console.log("Total expenses to process:", expenses.length);
 
     for (const expense of expenses) {
@@ -331,18 +340,23 @@ const importAll = async () => {
 
 let activeRun = null;
 /** One run at a time: two at once could both find an expense missing and save it twice. */
-export const run = () => {
+export const run = (total = SPLITWISE_EXPENSE_FETCH_LIMIT) => {
     if (activeRun) console.log("A run is already in progress; not starting another.");
-    activeRun ??= importAll().finally(() => { activeRun = null; });
+    activeRun ??= importAll(total).finally(() => { activeRun = null; });
     return activeRun;
 };
 
+/** The same import, further back: picks up what the regular runs missed during an outage or because it was backdated. */
+export const reconcile = () => run(RECONCILE_LIMIT);
+
 const CRON_SCHEDULE = process.env.CRON_SCHEDULE || "0 */2 * * *";
+// UTC on hermes, so 3:00 am in India. Keep it clear of CRON_SCHEDULE: a run started during another is skipped.
+const RECONCILE_SCHEDULE = process.env.RECONCILE_SCHEDULE || "30 21 * * *";
 const RUN_ONCE = process.argv.includes('--run-once') || process.argv.includes('--dry-run') || process.env.RUN_ONCE === 'true';
 
 const isMain = process.argv[1] && fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 
-let task;
+let tasks = [];
 if (process.env.NODE_ENV !== "test" && isMain) {
     if (isReadOnly()) {
         console.log("ℹ️  Running in READ-ONLY / DRY-RUN mode. No expenses will be inserted to DB, and Uptime Kuma will not be pinged.");
@@ -350,7 +364,7 @@ if (process.env.NODE_ENV !== "test" && isMain) {
 
     if (RUN_ONCE) {
         console.log("Running once...");
-        run().then(() => {
+        (process.argv.includes('--reconcile') ? reconcile() : run()).then(() => {
             console.log("Run complete.");
             process.exit(0);
         }).catch((err) => {
@@ -358,7 +372,7 @@ if (process.env.NODE_ENV !== "test" && isMain) {
             process.exit(1);
         });
     } else {
-        console.log(`Starting with cron schedule: ${CRON_SCHEDULE}`);
+        console.log(`Starting with cron schedule: ${CRON_SCHEDULE}, reconciliation: ${RECONCILE_SCHEDULE}`);
         console.log("Running immediately on startup...");
         run().then(() => {
             console.log("Initial run complete. Scheduling future runs...");
@@ -366,17 +380,21 @@ if (process.env.NODE_ENV !== "test" && isMain) {
             console.error("Initial run failed:", err);
         });
 
-        task = cron.schedule(CRON_SCHEDULE, () => {
-            console.log(`\n--- Cron triggered at ${new Date().toISOString()} ---`);
-            run().catch((err) => {
-                console.error("Scheduled run failed:", err);
+        const schedule = (expression, name, start) => cron.schedule(expression, () => {
+            console.log(`\n--- ${name} triggered at ${new Date().toISOString()} ---`);
+            start().catch((err) => {
+                console.error(`${name} failed:`, err);
             });
         });
+        tasks = [
+            schedule(CRON_SCHEDULE, "Scheduled run", () => run()),
+            schedule(RECONCILE_SCHEDULE, "Daily reconciliation", reconcile)
+        ];
 
         // Graceful shutdown
         const shutdown = () => {
             console.log("\nShutting down...");
-            if (task) task.stop();
+            for (const task of tasks) task.stop();
             process.exit(0);
         };
 

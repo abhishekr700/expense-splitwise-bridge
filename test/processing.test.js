@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 process.env.NODE_ENV = "test";
 
-const { run } = await import("../import.js");
+const { run, reconcile } = await import("../import.js");
 
 const ME = 23804942;
 const ENV = {
@@ -27,7 +27,7 @@ const expense = (overrides = {}) => ({
 });
 
 /** Runs the importer against fake servers; returns every URL called and the bodies sent to the tracker. */
-const importWith = async (expenses, { predict, exists, insert, runs = 1 } = {}) => {
+const importWith = async (expenses, { predict, exists, insert, runs = 1, start = run } = {}) => {
     const urls = [];
     const saved = [];
     const logs = [];
@@ -36,7 +36,11 @@ const importWith = async (expenses, { predict, exists, insert, runs = 1 } = {}) 
         const url = input.toString();
         urls.push(url);
         if (url.includes("get_groups")) return json({ groups: [{ id: 0, name: "Non-group expenses" }] });
-        if (url.includes("get_expenses")) return json({ expenses });
+        if (url.includes("get_expenses")) {
+            const params = new URL(url).searchParams;
+            const offset = Number(params.get("offset") ?? 0);
+            return json({ expenses: expenses.slice(offset, offset + Number(params.get("limit"))) });
+        }
         if (url.startsWith("http://predictor.test")) return predict ? predict() : json({ categoryId: 13 });
         if (url.includes("checkExpenseExistsBySplitwiseId")) return exists ? exists() : json({ exists: false });
         if (url.includes("/expenseEntry") && options.method === "POST") {
@@ -45,7 +49,7 @@ const importWith = async (expenses, { predict, exists, insert, runs = 1 } = {}) 
         }
         return new Response("OK");
     });
-    await Promise.all(Array.from({ length: runs }, () => run()));
+    await Promise.all(Array.from({ length: runs }, () => start()));
     return { urls, saved, logs: logs.join("\n") };
 };
 
@@ -128,6 +132,42 @@ describe("Turning Splitwise expenses into tracker entries", () => {
     it("saves an expense once when a run is triggered during another", async () => {
         const { saved } = await importWith([expense()], { runs: 2 });
         assert.equal(saved.length, 1);
+    });
+
+    describe("daily reconciliation", () => {
+        const many = (count) => Array.from({ length: count }, (_, i) => expense({ id: i + 1 }));
+        const fetched = (urls) => urls.filter(u => u.includes("get_expenses")).map(u => {
+            const params = new URL(u).searchParams;
+            return [Number(params.get("offset") ?? 0), Number(params.get("limit"))];
+        });
+
+        it("saves an old expense that the regular run no longer reaches", async () => {
+            const old = [...many(700).map(e => ({ ...e, payment: true })), expense({ id: 9001 })];
+            assert.deepEqual((await importWith(old)).saved, []);
+            mock.restoreAll();
+            const { saved } = await importWith(old, { start: reconcile });
+            assert.deepEqual(saved.map(e => e.splitwiseExpenseId), [9001]);
+        });
+
+        it("reads the latest 1000 in batches of 500 and no further", async () => {
+            const { urls } = await importWith(many(1200).map(e => ({ ...e, payment: true })), { start: reconcile });
+            assert.deepEqual(fetched(urls), [[0, 500], [500, 500]]);
+        });
+
+        it("stops when Splitwise has no more", async () => {
+            const { urls } = await importWith([expense()], { start: reconcile });
+            assert.equal(fetched(urls).length, 1);
+        });
+
+        it("does not save again what the tracker has", async () => {
+            const { saved } = await importWith([expense()], { start: reconcile, exists: () => json({ exists: true }) });
+            assert.equal(saved.length, 0);
+        });
+
+        it("saves an expense once when it overlaps a regular run", async () => {
+            const { saved } = await importWith([expense()], { start: () => Promise.all([run(), reconcile()]) });
+            assert.equal(saved.length, 1);
+        });
     });
 
     describe("tracker", () => {
