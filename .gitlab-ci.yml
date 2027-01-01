@@ -1,0 +1,10 @@
+# Runs the tests on every merge request. It needs no secrets and deploys nothing.
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+
+test:
+  image: node:22-alpine # same as the Dockerfile
+  script:
+    - npm ci
+    - npm test

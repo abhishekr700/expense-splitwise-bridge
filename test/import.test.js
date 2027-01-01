@@ -209,7 +209,8 @@ describe("Splitwise Importer API and Group Mapping Tests", () => {
                         {
                             id: 9999,
                             description: "Groceries",
-                            date: "2026-10-10",
+                            date: "2026-10-10T09:00:00Z",
+                            currency_code: "INR",
                             group_id: 0,
                             users: [{ user_id: 23804942, owed_share: "25.50" }]
                         }
