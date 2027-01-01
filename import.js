@@ -1,5 +1,4 @@
 import fetch from "node-fetch";
-import moment from "moment";
 import dotenv from "dotenv"
 import cron from "node-cron";
 import fs from "fs";
@@ -16,7 +15,6 @@ let groupNameToId = {};
 const HOST = process.env.HOST
 const PORT = process.env.PORT
 const EXPENSE_SERVER = `http://${HOST}:${PORT}`
-const CATEGORY_PREDICTION_SERVER_URL = process.env.CATEGORY_PREDICTION_SERVER_URL
 const UPTIME_KUMA_URL = process.env.UPTIME_KUMA_URL
 export const isReadOnly = () => process.env.READ_ONLY === 'true' || 
     process.env.DRY_RUN === 'true' || 
@@ -188,102 +186,80 @@ const getExpenseForGroup = async (groupId) => {
     return resp
 }
 
-// Processes a single expense from the Splitwise API
-const procesSingleExpenseForBudgetApp = async (expense, tags) => {
-    // Get category prediction
-    let categoryId = null;
-    if (CATEGORY_PREDICTION_SERVER_URL) {
-        try {
-            let resp = await fetchClient(`${CATEGORY_PREDICTION_SERVER_URL}/get_expense?expenseName=${encodeURIComponent(expense.description)}`);
-            let data = await resp.json();
-            categoryId = data.categoryId;
-        } catch (e) {
-            console.warn(`Category prediction failed for '${expense.description}':`, e.message);
-        }
+const LOOKUP_TIMEOUT_MS = 10000;
+
+/** Throws when there is no usable answer: the tracker refuses an expense without a category. */
+const predictCategory = async (description) => {
+    const server = process.env.CATEGORY_PREDICTION_SERVER_URL;
+    if (!server) throw new Error("no category: CATEGORY_PREDICTION_SERVER_URL is not set");
+    let categoryId;
+    try {
+        const resp = await fetchClient(`${server}/get_expense?expenseName=${encodeURIComponent(description)}`, { signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS) });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        ({ categoryId } = await resp.json());
+    } catch (e) {
+        throw new Error(`category prediction failed: ${e.message}`);
     }
-    const processedExpense = {
-        name: expense.description,
-        amount: 0,
-        date: moment(expense.date).format("YYYY-MM-DD"),
-        splitwiseExpenseId: expense.id,
-        typeId: categoryId,
-        tags: tags
+    if (!Number.isInteger(categoryId)) throw new Error("category prediction gave no category");
+    return categoryId;
+};
+
+const getOwedShare = (expense) =>
+    parseFloat(expense.users.find(user => user.user_id === USERID)?.owed_share ?? 0);
+
+/** Amount, currency and time go out as Splitwise has them; the tracker converts them to rupees and India time. */
+const toTrackerEntry = async (expense, tags) => ({
+    name: expense.description,
+    originalAmount: getOwedShare(expense),
+    originalCurrency: expense.currency_code,
+    date: expense.date,
+    splitwiseExpenseId: expense.id,
+    typeId: await predictCategory(expense.description),
+    tags
+});
+
+const isInTracker = async (splitwiseExpenseId) => {
+    const resp = await fetchClient(`${EXPENSE_SERVER}/checkExpenseExistsBySplitwiseId?splitwiseExpenseId=${splitwiseExpenseId}`);
+    if (!resp.ok) throw new Error(`could not check the tracker (HTTP ${resp.status})`);
+    return (await resp.json()).exists;
+};
+
+/** Saves the expense unless the tracker has it. One that can't be prepared is held back; the next run tries again. */
+const importExpense = async (expense, tags) => {
+    console.log("Checking expense's splitwise id:", expense.id);
+    let entry;
+    try {
+        if (await isInTracker(expense.id)) {
+            console.log("Expense exists");
+            return;
+        }
+        entry = await toTrackerEntry(expense, tags);
+    } catch (e) {
+        console.warn(`Holding back '${expense.description}' (ID: ${expense.id}) until the next run: ${e.message}`);
+        return;
     }
-    console.log({ expense: expense.description, categoryId })
 
-    for (let user of expense.users) {
-        if (user.user_id === USERID) {
-            processedExpense.amount = parseFloat(user.owed_share)
-        }
+    if (isReadOnly()) {
+        console.log(`[DRY-RUN] Skipping DB insert for expense '${entry.name}' (ID: ${entry.splitwiseExpenseId}, Amount: ${entry.originalAmount} ${entry.originalCurrency}, Date: ${entry.date}, Category: ${entry.typeId})`);
+        return;
     }
 
-    return processedExpense
-}
-
-// Processes and returns a list of expenses from Splitwise API
-const processExpensesForBudgetApp = async (expenses, tags) => {
-    const processedExpense = []
-    for (let expense of expenses) {
-        const pexp = await procesSingleExpenseForBudgetApp(expense, tags)
-        if (pexp.amount === 0) continue
-        // This is not really a expense but more of a additional entry in splitwise
-        // that is created when payments are made across multiple groups. Therefore
-        // this should not be added to expenses.
-        if (pexp.name === "Settle all balances") {
-            console.log("Skipping 'Settle all balances' entry");
-            continue;
-        }
-        processedExpense.push(pexp)
+    console.log("Inserting expense:", entry);
+    try {
+        const resp = await fetchClient(`${EXPENSE_SERVER}/expenseEntry`, {
+            method: 'POST',
+            headers: {
+                'Accept': 'application/json',
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(entry)
+        });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${await resp.text()}`);
+        console.log(`Expense inserted: ${(await resp.json()).id}`);
+    } catch (e) {
+        console.log("Insert expense error:", e.message);
     }
-
-    return processedExpense
-}
-
-/*
- * For a given list of expenses, check if it exists in the DB already, otherwise
- * insert it.
- */
-
-const sendExpenseEntries = async (expenses) => {
-    for (let expense of expenses) {
-        console.log("Checking expense's splitwise id:", expense.splitwiseExpenseId);
-        try {
-            const existResp = await fetchClient(`${EXPENSE_SERVER}/checkExpenseExistsBySplitwiseId?splitwiseExpenseId=${expense.splitwiseExpenseId}`);
-            const { exists } = await existResp.json();
-            if (exists) {
-                console.log("Expense exists");
-                continue;
-            }
-        } catch (e) {
-            console.log("Check expense error:", e.message);
-        }
-
-        if (isReadOnly()) {
-            console.log(`[DRY-RUN] Skipping DB insert for expense '${expense.name}' (ID: ${expense.splitwiseExpenseId}, Amount: ${expense.amount})`);
-            continue;
-        }
-
-        console.log("Inserting expense:", expense);
-        try {
-            const rawResponse = await fetchClient(`${EXPENSE_SERVER}/expenseEntry`, {
-                method: 'POST',
-                headers: {
-                    'Accept': 'application/json',
-                    'Content-Type': 'application/json'
-                },
-                body: JSON.stringify(expense)
-            });
-            const content = await rawResponse.json();
-            console.log(`Expense inserted: ${content.createRes2.id}`);
-        } catch (e) {
-            console.log("Insert expense error:", e.message);
-        }
-    }
-}
-
-
-
-
+};
 
 export const getAllExpenses = async () => {
     const data = await callApi("get_expenses", { limit: SPLITWISE_EXPENSE_FETCH_LIMIT });
@@ -293,7 +269,7 @@ export const getAllExpenses = async () => {
     return data.expenses;
 };
 
-export const run = async () => {
+const importAll = async () => {
     console.log(`Expense Server: ${EXPENSE_SERVER}`);
 
     await populateGroupMappings();
@@ -318,15 +294,15 @@ export const run = async () => {
             tags.push("splitwise-non-group");
         }
 
-        const processedExpense = await procesSingleExpenseForBudgetApp(expense, tags);
         if (expense.payment) {
             console.log(`Skipping expense '${expense.description}' (ID: ${expense.id}) as it is a payment entry.`);
-        } else if (processedExpense.amount === 0) {
-            console.log(`Skipping expense '${processedExpense.name}' (ID: ${processedExpense.splitwiseExpenseId}) due to zero amount.`);
-        } else if (processedExpense.name === "Settle all balances") {
-            console.log(`Skipping expense '${processedExpense.name}' (ID: ${processedExpense.splitwiseExpenseId}) as it is a settlement entry.`);
+        } else if (getOwedShare(expense) === 0) {
+            console.log(`Skipping expense '${expense.description}' (ID: ${expense.id}) due to zero amount.`);
+        } else if (expense.description === "Settle all balances") {
+            // Splitwise adds this when a payment covers several groups; it is not an expense
+            console.log(`Skipping expense '${expense.description}' (ID: ${expense.id}) as it is a settlement entry.`);
         } else {
-            await sendExpenseEntries([processedExpense]);
+            await importExpense(expense, tags);
         }
     }
 
@@ -351,6 +327,14 @@ export const run = async () => {
             console.warn("Failed to ping Uptime Kuma:", err.message);
         }
     }
+};
+
+let activeRun = null;
+/** One run at a time: two at once could both find an expense missing and save it twice. */
+export const run = () => {
+    if (activeRun) console.log("A run is already in progress; not starting another.");
+    activeRun ??= importAll().finally(() => { activeRun = null; });
+    return activeRun;
 };
 
 const CRON_SCHEDULE = process.env.CRON_SCHEDULE || "0 */2 * * *";
